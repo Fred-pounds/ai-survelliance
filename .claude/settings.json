@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(curl -s http://127.0.0.1:8000/health)",
+      "Bash(curl -s http://127.0.0.1:8001/health)",
+      "Bash(netstat -tlnp)",
+      "Bash(xargs cat)",
+      "Bash(docker run *)",
+      "Bash(docker exec *)",
+      "Bash(BACKEND_DB_DSN=postgresql://surveillance:surveillance@127.0.0.1:5435/surveillance .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080)",
+      "Bash(curl -s http://127.0.0.1:8080/health)",
+      "Bash(curl -s http://127.0.0.1:8080/health/metrics)",
+      "Bash(pip install *)",
+      "Bash(VISION_BACKEND_ALERT_URL=http://127.0.0.1:8080/alerts python mock_pipeline.py)",
+      "Bash(VISION_BACKEND_ALERT_URL=http://127.0.0.1:8080/alerts timeout 8 python3 mock_pipeline.py)",
+      "Bash(python3 -c ' *)",
+      "Bash(curl -s \"http://127.0.0.1:8080/events?limit=3&sort_dir=desc\")",
+      "Bash(curl -s http://127.0.0.1:8080/incidents)",
+      "Bash(npm run *)",
+      "Bash(curl -s http://127.0.0.1:5174/)",
+      "Bash(curl -s -N --max-time 4 http://127.0.0.1:8080/stream)",
+      "Bash(VISION_BACKEND_ALERT_URL=http://127.0.0.1:8080/alerts python3 mock_pipeline.py)",
+      "Bash(echo \"Mock PID: $!\")",
+      "Read(//tmp/**)",
+      "Bash(VISION_BACKEND_ALERT_URL=http://127.0.0.1:8080/alerts python3 -u mock_pipeline.py)",
+      "Bash(kill %1)",
+      "Bash(python3 -c \"import sys,json; m=json.load\\(sys.stdin\\); print\\(f'alerts: {m[\\\\\"alerts_total\\\\\"]}, incidents_open: {m[\\\\\"incidents_open\\\\\"]}'\\)\")"
+    ]
+  }
+}

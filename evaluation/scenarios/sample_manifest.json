@@ -1,0 +1,19 @@
+{
+  "scenario_id": "campus_gate_loiter_intrusion_v1",
+  "description": "Campus gate test sequence with loitering near gate-a and intrusion into restricted-zone-b.",
+  "video_source": "data/raw/campus_gate_sequence_01.mp4",
+  "ground_truth_file": "data/annotations/campus_gate_sequence_01_alerts_gt.csv",
+  "model": "yolov8n.pt",
+  "tracker": "bytetrack.yaml",
+  "thresholds": "conf=0.25,iou=0.45,loiter=30s,cooldown=10s",
+  "tags": [
+    "campus",
+    "daytime",
+    "gate"
+  ],
+  "alignment_rules": {
+    "timestamp_tolerance_s": 2.0,
+    "require_zone_match": true,
+    "require_camera_match": true
+  }
+}
