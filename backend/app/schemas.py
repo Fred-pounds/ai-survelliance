@@ -3,7 +3,9 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
-EventType = Literal["loitering", "intrusion"]
+EventType = Literal["loitering", "intrusion", "authorized_access"]
+SourceType = Literal["webcam", "rtsp", "file"]
+SourceStatus = Literal["stopped", "running", "error"]
 IncidentStatus = Literal["open", "acknowledged", "in_progress", "resolved", "dismissed"]
 IncidentPriority = Literal["low", "medium", "high", "critical"]
 IncidentActionType = Literal["acknowledge", "assign", "escalate", "resolve", "dismiss", "note"]
@@ -17,6 +19,7 @@ class AlertIn(BaseModel):
     event_type: EventType
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     snapshot_path: str | None = None
+    person_name: str | None = None
 
 
 class AlertOut(AlertIn):
@@ -158,6 +161,10 @@ class ClearAlertsOut(BaseModel):
     cleared: int
 
 
+class AlertIncidentMapOut(BaseModel):
+    map: dict[int, IncidentOut]
+
+
 class IncidentSummaryOut(BaseModel):
     incident: IncidentOut
     alerts: list[AlertOut]
@@ -172,3 +179,34 @@ class ApiErrorDetail(BaseModel):
 
 class ApiErrorOut(BaseModel):
     error: ApiErrorDetail
+
+
+class SourceIn(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    type: SourceType
+    path: str = Field(min_length=1, max_length=512)
+
+
+class SourceOut(SourceIn):
+    status: SourceStatus
+    pid: int | None = None
+    created_at: str
+    updated_at: str
+
+
+class SourceListOut(BaseModel):
+    sources: list[SourceOut]
+
+
+class PersonOut(BaseModel):
+    id: int
+    name: str
+    image_path: str | None = None
+    embedding: list[float]
+    authorized_zones: list[str] = []
+    created_at: str
+
+
+class PersonListOut(BaseModel):
+    persons: list[PersonOut]

@@ -14,8 +14,12 @@ from .schemas import (
     IncidentCreateIn,
     IncidentOut,
     IncidentUpdateIn,
+    PersonOut,
     RuleIn,
     RuleOut,
+    SourceIn,
+    SourceOut,
+    SourceListOut,
     ZoneIn,
     ZoneOut,
 )
@@ -71,7 +75,7 @@ def run_migrations() -> None:
 
 def list_alerts() -> list[AlertOut]:
     sql = """
-    SELECT id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path
+    SELECT id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path, person_name
     FROM alerts
     ORDER BY id DESC
     """
@@ -89,6 +93,7 @@ def list_alerts() -> list[AlertOut]:
             event_type=row[5],
             confidence=row[6],
             snapshot_path=row[7],
+            person_name=row[8],
         )
         for row in rows
     ]
@@ -96,9 +101,9 @@ def list_alerts() -> list[AlertOut]:
 
 def create_alert(alert: AlertIn) -> AlertOut:
     sql = """
-    INSERT INTO alerts (timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path)
-    VALUES (%s, %s, %s, %s, %s, %s, %s)
-    RETURNING id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path
+    INSERT INTO alerts (timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path, person_name)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    RETURNING id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path, person_name
     """
     incident_correlation_after_ts = (
         alert.timestamp - get_incident_correlation_window_seconds()
@@ -115,6 +120,7 @@ def create_alert(alert: AlertIn) -> AlertOut:
                     alert.event_type,
                     alert.confidence,
                     alert.snapshot_path,
+                    alert.person_name,
                 ),
             )
             row = cur.fetchone()
@@ -122,19 +128,21 @@ def create_alert(alert: AlertIn) -> AlertOut:
                 raise RuntimeError("failed to insert alert")
             alert_id = row[0]
 
-            incident_id = _find_matching_active_incident(
-                cur=cur,
-                alert=alert,
-                recent_after_ts=incident_correlation_after_ts,
-            )
-            if incident_id is None:
-                incident_id = _create_incident_for_alert(cur=cur, alert=alert)
-            _link_alert_to_incident_in_tx(
-                cur=cur,
-                incident_id=incident_id,
-                alert_id=alert_id,
-                event_type=alert.event_type,
-            )
+            # Don't auto-create incidents for authorized access — these are not threats
+            if alert.event_type != "authorized_access":
+                incident_id = _find_matching_active_incident(
+                    cur=cur,
+                    alert=alert,
+                    recent_after_ts=incident_correlation_after_ts,
+                )
+                if incident_id is None:
+                    incident_id = _create_incident_for_alert(cur=cur, alert=alert)
+                _link_alert_to_incident_in_tx(
+                    cur=cur,
+                    incident_id=incident_id,
+                    alert_id=alert_id,
+                    event_type=alert.event_type,
+                )
 
     if row is None:
         raise RuntimeError("failed to insert and correlate alert")
@@ -148,6 +156,7 @@ def create_alert(alert: AlertIn) -> AlertOut:
         event_type=row[5],
         confidence=row[6],
         snapshot_path=row[7],
+        person_name=row[8],
     )
 
 
@@ -156,6 +165,13 @@ def clear_alerts() -> int:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM alerts")
             return cur.rowcount
+
+
+def delete_alert(alert_id: int) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM alerts WHERE id = %s", (alert_id,))
+            return cur.rowcount > 0
 
 
 def get_health_metrics() -> dict[str, int | float | None]:
@@ -420,7 +436,8 @@ def list_events(
         a.zone_id,
         a.event_type,
         a.confidence,
-        a.snapshot_path
+        a.snapshot_path,
+        a.person_name
     FROM alerts a
     {where_sql}
     ORDER BY {sort_column} {sort_direction}, a.id DESC
@@ -443,6 +460,7 @@ def list_events(
             event_type=row[5],
             confidence=row[6],
             snapshot_path=row[7],
+            person_name=row[8],
         )
         for row in rows
     ]
@@ -481,7 +499,7 @@ def get_event_by_id(event_id: int) -> AlertOut | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path
+                SELECT id, timestamp, camera_id, track_id, zone_id, event_type, confidence, snapshot_path, person_name
                 FROM alerts
                 WHERE id = %s
                 """,
@@ -499,6 +517,7 @@ def get_event_by_id(event_id: int) -> AlertOut | None:
         event_type=row[5],
         confidence=row[6],
         snapshot_path=row[7],
+        person_name=row[8],
     )
 
 
@@ -781,7 +800,8 @@ def list_incident_alerts(incident_id: int) -> list[AlertOut] | None:
                     a.zone_id,
                     a.event_type,
                     a.confidence,
-                    a.snapshot_path
+                    a.snapshot_path,
+                    a.person_name
                 FROM incident_events ie
                 JOIN alerts a ON a.id = ie.alert_id
                 WHERE ie.incident_id = %s
@@ -801,6 +821,7 @@ def list_incident_alerts(incident_id: int) -> list[AlertOut] | None:
             event_type=row[5],
             confidence=row[6],
             snapshot_path=row[7],
+            person_name=row[8],
         )
         for row in rows
     ]
@@ -951,6 +972,44 @@ def upsert_rule(zone_id: str, event_type: str, payload: RuleIn) -> RuleOut | Non
     )
 
 
+def get_alert_incident_map() -> dict[int, "IncidentOut"]:
+    sql = """
+    SELECT
+        ie.alert_id,
+        i.id,
+        i.status,
+        i.priority,
+        i.assignee,
+        i.opened_at,
+        i.updated_at,
+        i.resolved_at,
+        COUNT(ie2.alert_id) AS linked_event_count
+    FROM incident_events ie
+    JOIN incidents i ON i.id = ie.incident_id
+    LEFT JOIN incident_events ie2 ON ie2.incident_id = i.id
+    WHERE i.status IN ('open', 'acknowledged', 'in_progress')
+    GROUP BY ie.alert_id, i.id, i.status, i.priority, i.assignee,
+             i.opened_at, i.updated_at, i.resolved_at
+    """
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql)
+            rows = cur.fetchall()
+    result: dict[int, IncidentOut] = {}
+    for row in rows:
+        result[row[0]] = IncidentOut(
+            id=row[1],
+            status=row[2],
+            priority=row[3],
+            assignee=row[4],
+            opened_at=_to_iso(row[5]) or "",
+            updated_at=_to_iso(row[6]) or "",
+            resolved_at=_to_iso(row[7]),
+            linked_event_count=row[8],
+        )
+    return result
+
+
 def clear_incidents() -> int:
     with psycopg.connect(get_db_dsn()) as conn:
         with conn.cursor() as cur:
@@ -963,3 +1022,238 @@ def clear_zones() -> int:
         with conn.cursor() as cur:
             cur.execute("DELETE FROM zones")
             return cur.rowcount
+
+
+def delete_zone(zone_id: str) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM zones WHERE id = %s", (zone_id,))
+            return cur.rowcount > 0
+
+
+def list_sources() -> list[SourceOut]:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, name, type, path, status, pid, created_at, updated_at
+                FROM sources
+                ORDER BY created_at DESC
+                """
+            )
+            rows = cur.fetchall()
+    return [
+        SourceOut(
+            id=row[0],
+            name=row[1],
+            type=row[2],
+            path=row[3],
+            status=row[4],
+            pid=row[5],
+            created_at=_to_iso(row[6]) or "",
+            updated_at=_to_iso(row[7]) or "",
+        )
+        for row in rows
+    ]
+
+
+def get_source_by_id(source_id: str) -> SourceOut | None:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, name, type, path, status, pid, created_at, updated_at
+                FROM sources
+                WHERE id = %s
+                """,
+                (source_id,),
+            )
+            row = cur.fetchone()
+    if row is None:
+        return None
+    return SourceOut(
+        id=row[0],
+        name=row[1],
+        type=row[2],
+        path=row[3],
+        status=row[4],
+        pid=row[5],
+        created_at=_to_iso(row[6]) or "",
+        updated_at=_to_iso(row[7]) or "",
+    )
+
+
+def upsert_source(payload: SourceIn) -> SourceOut:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO sources (id, name, type, path, status, pid, updated_at)
+                VALUES (%s, %s, %s, %s, 'stopped', NULL, NOW())
+                ON CONFLICT (id)
+                DO UPDATE SET
+                    name = EXCLUDED.name,
+                    type = EXCLUDED.type,
+                    path = EXCLUDED.path,
+                    updated_at = NOW()
+                RETURNING id, name, type, path, status, pid, created_at, updated_at
+                """,
+                (payload.id, payload.name, payload.type, payload.path),
+            )
+            row = cur.fetchone()
+    if row is None:
+        raise RuntimeError("failed to upsert source")
+    return SourceOut(
+        id=row[0],
+        name=row[1],
+        type=row[2],
+        path=row[3],
+        status=row[4],
+        pid=row[5],
+        created_at=_to_iso(row[6]) or "",
+        updated_at=_to_iso(row[7]) or "",
+    )
+
+
+def update_source_status(source_id: str, status: str, pid: int | None = None) -> SourceOut | None:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE sources
+                SET status = %s, pid = %s, updated_at = NOW()
+                WHERE id = %s
+                RETURNING id, name, type, path, status, pid, created_at, updated_at
+                """,
+                (status, pid, source_id),
+            )
+            row = cur.fetchone()
+    if row is None:
+        return None
+    return SourceOut(
+        id=row[0],
+        name=row[1],
+        type=row[2],
+        path=row[3],
+        status=row[4],
+        pid=row[5],
+        created_at=_to_iso(row[6]) or "",
+        updated_at=_to_iso(row[7]) or "",
+    )
+
+
+def delete_source(source_id: str) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM sources WHERE id = %s", (source_id,))
+            return cur.rowcount > 0
+
+
+# --- Persons / Face Recognition ---
+
+def _row_to_person(row: tuple) -> PersonOut:
+    return PersonOut(
+        id=row[0],
+        name=row[1],
+        embedding=list(row[2]),
+        image_path=row[3],
+        created_at=_to_iso(row[4]) or "",
+        authorized_zones=list(row[5]) if row[5] else [],
+    )
+
+
+_PERSON_SELECT = """
+    SELECT
+        p.id,
+        p.name,
+        p.embedding,
+        p.image_path,
+        p.created_at,
+        COALESCE(
+            json_agg(za.zone_id ORDER BY za.zone_id)
+            FILTER (WHERE za.zone_id IS NOT NULL),
+            '[]'::json
+        ) AS authorized_zones
+    FROM persons p
+    LEFT JOIN zone_access za ON za.person_id = p.id
+"""
+
+
+def enroll_person(name: str, embedding: list[float], image_path: str | None) -> PersonOut:
+    import json as _json
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO persons (name, embedding, image_path)
+                VALUES (%s, %s::jsonb, %s)
+                RETURNING id, name, embedding, image_path, created_at
+                """,
+                (name, _json.dumps(embedding), image_path),
+            )
+            row = cur.fetchone()
+    if row is None:
+        raise RuntimeError("failed to enroll person")
+    return PersonOut(
+        id=row[0],
+        name=row[1],
+        embedding=list(row[2]),
+        image_path=row[3],
+        created_at=_to_iso(row[4]) or "",
+        authorized_zones=[],
+    )
+
+
+def list_persons() -> list[PersonOut]:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"{_PERSON_SELECT} GROUP BY p.id ORDER BY p.created_at DESC")
+            rows = cur.fetchall()
+    return [_row_to_person(r) for r in rows]
+
+
+def get_person_by_id(person_id: int) -> PersonOut | None:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"{_PERSON_SELECT} WHERE p.id = %s GROUP BY p.id",
+                (person_id,),
+            )
+            row = cur.fetchone()
+    if row is None:
+        return None
+    return _row_to_person(row)
+
+
+def delete_person(person_id: int) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM persons WHERE id = %s", (person_id,))
+            return cur.rowcount > 0
+
+
+def grant_zone_access(person_id: int, zone_id: str) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM persons WHERE id = %s", (person_id,))
+            if cur.fetchone() is None:
+                return False
+            cur.execute(
+                """
+                INSERT INTO zone_access (person_id, zone_id)
+                VALUES (%s, %s)
+                ON CONFLICT (person_id, zone_id) DO NOTHING
+                """,
+                (person_id, zone_id),
+            )
+            return True
+
+
+def revoke_zone_access(person_id: int, zone_id: str) -> bool:
+    with psycopg.connect(get_db_dsn()) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM zone_access WHERE person_id = %s AND zone_id = %s",
+                (person_id, zone_id),
+            )
+            return cur.rowcount > 0

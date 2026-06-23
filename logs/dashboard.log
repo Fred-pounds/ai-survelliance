@@ -1,0 +1,66 @@
+
+> ai-surveillance-dashboard@0.1.0 dev
+> vite --host
+
+
+  VITE v5.4.21  ready in 287 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: http://10.23.13.202:5173/
+  ➜  Network: http://172.21.0.1:5173/
+  ➜  Network: http://172.20.0.1:5173/
+  ➜  Network: http://172.17.0.1:5173/
+11:43:34 PM [vite] hmr update /src/App.jsx
+12:03:19 AM [vite] hmr update /src/styles.css
+12:15:34 AM [vite] hmr update /src/App.jsx
+12:21:29 AM [vite] hmr update /src/App.jsx
+12:21:35 AM [vite] hmr update /src/App.jsx
+12:26:53 AM [vite] hmr update /src/App.jsx
+12:26:59 AM [vite] hmr update /src/App.jsx
+12:27:08 AM [vite] hmr update /src/App.jsx
+12:27:14 AM [vite] hmr update /src/App.jsx
+12:27:32 AM [vite] hmr update /src/App.jsx
+12:27:39 AM [vite] hmr update /src/App.jsx
+12:33:27 AM [vite] hmr update /src/App.jsx
+12:33:37 AM [vite] hmr update /src/App.jsx
+12:33:47 AM [vite] hmr update /src/App.jsx
+12:33:54 AM [vite] hmr update /src/App.jsx
+12:34:02 AM [vite] hmr update /src/App.jsx
+12:34:14 AM [vite] hmr update /src/App.jsx
+12:34:25 AM [vite] hmr update /src/App.jsx
+12:34:36 AM [vite] hmr update /src/App.jsx
+12:38:12 AM [vite] hmr update /src/App.jsx
+12:38:24 AM [vite] hmr update /src/App.jsx
+12:38:56 AM [vite] hmr update /src/App.jsx
+12:39:02 AM [vite] hmr update /src/App.jsx
+12:39:08 AM [vite] hmr update /src/App.jsx
+12:39:25 AM [vite] hmr update /src/styles.css
+7:31:16 AM [vite] hmr update /src/App.jsx
+7:31:22 AM [vite] hmr update /src/App.jsx
+7:31:32 AM [vite] hmr update /src/App.jsx
+
+> ai-surveillance-dashboard@0.1.0 dev
+> vite --host
+
+
+  VITE v5.4.21  ready in 195 ms
+
+  ➜  Local:   http://localhost:5173/
+  ➜  Network: http://10.211.196.202:5173/
+  ➜  Network: http://172.21.0.1:5173/
+  ➜  Network: http://172.17.0.1:5173/
+  ➜  Network: http://172.20.0.1:5173/
+11:19:36 PM [vite] hmr update /src/App.jsx
+2:36:44 AM [vite] hmr update /src/styles.css
+2:36:57 AM [vite] hmr update /src/styles.css
+2:44:53 AM [vite] hmr update /src/App.jsx
+2:44:59 AM [vite] hmr update /src/App.jsx
+5:06:09 AM [vite] hmr update /src/App.jsx
+5:06:28 AM [vite] hmr update /src/App.jsx
+5:44:22 AM [vite] hmr update /src/styles.css
+6:25:54 AM [vite] hmr update /src/App.jsx
+6:26:02 AM [vite] hmr update /src/App.jsx
+6:26:11 AM [vite] hmr update /src/App.jsx
+6:26:23 AM [vite] hmr update /src/App.jsx
+6:26:51 AM [vite] hmr update /src/styles.css
+6:53:57 AM [vite] hmr update /src/App.jsx

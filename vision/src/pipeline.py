@@ -14,6 +14,16 @@ from ultralytics import YOLO
 
 from behavior_engine import BehaviorEngine, ZoneRule
 from config import VisionConfig
+from face_recognizer import FaceRecognizer
+
+SNAPSHOTS_DIR = Path(__file__).resolve().parents[2] / "data" / "snapshots"
+SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+STREAMS_DIR = Path(__file__).resolve().parents[2] / "data" / "streams"
+STREAMS_DIR.mkdir(parents=True, exist_ok=True)
+
+BACKEND_PORT = 8080  # fallback, real value comes from cfg.backend_alert_url
+ZONE_SYNC_INTERVAL_S = 15.0
 
 
 @dataclass
@@ -57,6 +67,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run-base-dir")
     parser.add_argument("--run-label")
     parser.add_argument("--log-interval-s", type=float)
+    parser.add_argument("--headless", action="store_true", help="Disable cv2.imshow (no display required)")
+    parser.add_argument("--loop", action="store_true", help="Loop file-based sources back to frame 0 on end")
     return parser.parse_args()
 
 
@@ -156,6 +168,73 @@ def point_in_polygon(point: tuple[int, int], polygon: list[tuple[int, int]]) -> 
     return cv2.pointPolygonTest(contour, point, False) >= 0
 
 
+def backend_base_url(alert_url: str) -> str:
+    if alert_url.endswith("/alerts"):
+        return alert_url[: -len("/alerts")]
+    return alert_url.rstrip("/")
+
+
+def default_zones(cfg: VisionConfig) -> dict[str, dict[str, Any]]:
+    return {
+        cfg.loiter_zone_id: {
+            "polygon_spec": cfg.loiter_zone_polygon,
+            "rule": ZoneRule(
+                loitering_enabled=cfg.loitering_enabled,
+                intrusion_enabled=cfg.intrusion_enabled,
+                loiter_threshold_s=cfg.loiter_seconds_threshold,
+                cooldown_s=cfg.event_cooldown_s,
+            ),
+        }
+    }
+
+
+def zone_rule_from_rules(rules_for_zone: dict[str, dict[str, Any]], cfg: VisionConfig) -> ZoneRule:
+    loiter_rule = rules_for_zone.get("loitering")
+    intrusion_rule = rules_for_zone.get("intrusion")
+    cooldown_rule = loiter_rule or intrusion_rule
+    return ZoneRule(
+        loitering_enabled=bool(loiter_rule and loiter_rule.get("enabled", False)),
+        intrusion_enabled=bool(intrusion_rule and intrusion_rule.get("enabled", False)),
+        loiter_threshold_s=(
+            loiter_rule["threshold_seconds"] if loiter_rule else cfg.loiter_seconds_threshold
+        ),
+        cooldown_s=(
+            cooldown_rule["cooldown_seconds"] if cooldown_rule else cfg.event_cooldown_s
+        ),
+    )
+
+
+def fetch_remote_zones(
+    base_url: str, camera_id: str, timeout_s: float, cfg: VisionConfig
+) -> dict[str, dict[str, Any]] | None:
+    """Fetch this camera's enabled zones + rules from the backend.
+
+    Returns None on any fetch error or when the camera has no zones, so the
+    caller can keep using the previously known zone set / CLI fallback.
+    """
+    try:
+        zones_resp = requests.get(f"{base_url}/zones", timeout=timeout_s)
+        zones_resp.raise_for_status()
+        rules_resp = requests.get(f"{base_url}/rules", timeout=timeout_s)
+        rules_resp.raise_for_status()
+    except requests.RequestException:
+        return None
+
+    rules_by_zone: dict[str, dict[str, dict[str, Any]]] = {}
+    for rule in rules_resp.json().get("rules", []):
+        rules_by_zone.setdefault(rule["zone_id"], {})[rule["event_type"]] = rule
+
+    zones = {
+        zone["id"]: {
+            "polygon_spec": zone["polygon"],
+            "rule": zone_rule_from_rules(rules_by_zone.get(zone["id"], {}), cfg),
+        }
+        for zone in zones_resp.json().get("zones", [])
+        if zone.get("camera_id") == camera_id and zone.get("enabled", True)
+    }
+    return zones or None
+
+
 def post_alert(url: str, payload: dict[str, Any], timeout_s: float) -> bool:
     try:
         response = requests.post(url, json=payload, timeout=timeout_s)
@@ -227,21 +306,35 @@ def main() -> None:
             )
 
     model = YOLO(cfg.model_name)
+    # First-call latency (lazy tracker imports, JIT, codec init) can run into
+    # seconds. Without this warm-up that latency lands in frame 1's `dt`,
+    # which can push dwell_time_s past the loiter threshold before the track
+    # satisfies min_track_age_frames — silently dropping the alert and tripping
+    # the one-shot loitering/cooldown guards so it never fires for that dwell.
+    model.track(
+        np.zeros((480, 640, 3), dtype=np.uint8),
+        persist=True,
+        verbose=False,
+        tracker=cfg.tracker_config,
+        conf=cfg.tracker_confidence,
+        iou=cfg.tracker_iou,
+    )
     cap = cv2.VideoCapture(0 if cfg.source == "0" else cfg.source)
+
+    api_url = backend_base_url(cfg.backend_alert_url)
+    zones = fetch_remote_zones(api_url, cfg.camera_id, cfg.backend_timeout_s, cfg) or default_zones(cfg)
     engine = BehaviorEngine(
         loiter_threshold_s=cfg.loiter_seconds_threshold,
         event_cooldown_s=cfg.event_cooldown_s,
         entry_debounce_frames=cfg.entry_debounce_frames,
         exit_debounce_frames=cfg.exit_debounce_frames,
-        zone_rules={
-            cfg.loiter_zone_id: ZoneRule(
-                loitering_enabled=cfg.loitering_enabled,
-                intrusion_enabled=cfg.intrusion_enabled,
-                loiter_threshold_s=cfg.loiter_seconds_threshold,
-                cooldown_s=cfg.event_cooldown_s,
-            )
-        },
+        zone_rules={zone_id: zone["rule"] for zone_id, zone in zones.items()},
     )
+    face_recognizer = FaceRecognizer(api_url)
+    face_recognizer.load()
+    face_recognizer.sync(0.0)  # force immediate first sync
+
+    last_zone_sync_ts = time.time()
     track_runtime: dict[int, TrackRuntimeState] = {}
     dropped_frames = 0
     metrics = RuntimeMetrics(start_ts=time.time())
@@ -253,6 +346,10 @@ def main() -> None:
         if not ok:
             dropped_frames += 1
             if dropped_frames > cfg.max_consecutive_dropped_frames:
+                if args.loop:
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    dropped_frames = 0
+                    continue
                 break
             time.sleep(cfg.frame_retry_sleep_s)
             continue
@@ -262,12 +359,21 @@ def main() -> None:
         dt = max(now_ts - prev_ts, cfg.frame_time_fallback)
         prev_ts = now_ts
         metrics.frames_total += 1
+
+        face_recognizer.sync(now_ts)
+
+        if now_ts - last_zone_sync_ts >= ZONE_SYNC_INTERVAL_S:
+            remote_zones = fetch_remote_zones(api_url, cfg.camera_id, cfg.backend_timeout_s, cfg)
+            if remote_zones is not None:
+                zones = remote_zones
+                engine.zone_rules = {zone_id: zone["rule"] for zone_id, zone in zones.items()}
+            last_zone_sync_ts = now_ts
+
         frame_height, frame_width = frame.shape[:2]
-        loiter_polygon = parse_polygon(
-            spec=cfg.loiter_zone_polygon,
-            width=frame_width,
-            height=frame_height,
-        )
+        zone_polygons = {
+            zone_id: parse_polygon(spec=zone["polygon_spec"], width=frame_width, height=frame_height)
+            for zone_id, zone in zones.items()
+        }
 
         results = model.track(
             frame,
@@ -281,6 +387,9 @@ def main() -> None:
         person_detections = 0
         frame_alerts = 0
         frame_alert_failures = 0
+        # Collect per-track draw info for the annotation pass below
+        draw_tracks: list[dict[str, Any]] = []
+
         if results and results[0].boxes is not None and results[0].boxes.id is not None:
             ids = results[0].boxes.id.int().tolist()
             classes = results[0].boxes.cls.int().tolist()
@@ -296,16 +405,80 @@ def main() -> None:
 
                 center_x = int((box[0] + box[2]) / 2)
                 center_y = int((box[1] + box[3]) / 2)
-                in_loiter_zone = point_in_polygon((center_x, center_y), loiter_polygon)
-                events = engine.update_track(
-                    track_id=track_id,
-                    zone_id=cfg.loiter_zone_id,
-                    in_zone=in_loiter_zone,
-                    dt=dt,
-                    now_ts=now_ts,
+                center = (center_x, center_y)
+
+                in_any_zone = any(
+                    point_in_polygon(center, poly) for poly in zone_polygons.values()
                 )
+                draw_tracks.append({
+                    "track_id": track_id,
+                    "box": box,
+                    "in_zone": in_any_zone,
+                    "trusted": state.age_frames >= cfg.min_track_age_frames,
+                    "dwell": round(
+                        max(
+                            (s.dwell_time_s for s in engine.track_states.get(track_id, {}).values()),
+                            default=0.0,
+                        ),
+                        1,
+                    ),
+                })
+
+                events: list[dict[str, Any]] = []
+                # Gate the engine update itself (not just the alert dispatch) on
+                # track age. `update_track` mutates one-shot state (`loitering_emitted`,
+                # `_last_emitted` cooldown) as a side effect of emitting an event, so
+                # gating only the dispatch let a track that enters a zone on its very
+                # first frame "use up" its intrusion/loitering emission while still
+                # too young to be trusted -- permanently suppressing the real alert
+                # once the track aged past `min_track_age_frames`.
                 if state.age_frames >= cfg.min_track_age_frames:
+                    for zone_id, polygon in zone_polygons.items():
+                        in_zone = point_in_polygon(center, polygon)
+                        events.extend(
+                            engine.update_track(
+                                track_id=track_id,
+                                zone_id=zone_id,
+                                in_zone=in_zone,
+                                dt=dt,
+                                now_ts=now_ts,
+                            )
+                        )
                     for event in events:
+                        authorized, person_name = face_recognizer.is_authorized_for_zone(
+                            frame, box, event["zone_id"], track_id
+                        )
+                        if authorized:
+                            log_event(logger, {
+                                "type": "authorized_access_suppressed",
+                                "track_id": track_id,
+                                "zone_id": event["zone_id"],
+                                "event_type": event["event_type"],
+                                "person_name": person_name,
+                                "timestamp": now_ts,
+                            })
+                            post_alert(
+                                cfg.backend_alert_url,
+                                {
+                                    "timestamp": now_ts,
+                                    "camera_id": cfg.camera_id,
+                                    "track_id": event["track_id"],
+                                    "zone_id": event["zone_id"],
+                                    "event_type": "authorized_access",
+                                    "confidence": None,
+                                    "snapshot_path": None,
+                                    "person_name": person_name,
+                                },
+                                timeout_s=cfg.backend_timeout_s,
+                            )
+                            continue
+
+                        # Save snapshot
+                        snap_filename = f"{cfg.camera_id}_{int(now_ts)}_{event['event_type']}.jpg"
+                        snap_path = SNAPSHOTS_DIR / snap_filename
+                        cv2.imwrite(str(snap_path), frame)
+                        snap_url = f"/snapshots/{snap_filename}"
+
                         payload = {
                             "timestamp": now_ts,
                             "camera_id": cfg.camera_id,
@@ -313,7 +486,7 @@ def main() -> None:
                             "zone_id": event["zone_id"],
                             "event_type": event["event_type"],
                             "confidence": None,
-                            "snapshot_path": None,
+                            "snapshot_path": snap_url,
                         }
                         ok = post_alert(
                             cfg.backend_alert_url,
@@ -345,6 +518,7 @@ def main() -> None:
             if state.missed_frames > cfg.max_missed_frames:
                 track_runtime.pop(track_id, None)
                 engine.clear_track(track_id)
+                face_recognizer.clear_track(track_id)
 
         elapsed_since_log = now_ts - metrics.last_log_ts
         if elapsed_since_log >= cfg.log_interval_s:
@@ -368,20 +542,73 @@ def main() -> None:
             metrics.last_log_ts = now_ts
             metrics.last_log_frames = metrics.frames_total
 
-        cv2.polylines(
-            frame,
-            [np.array(loiter_polygon, dtype=np.int32)],
-            isClosed=True,
-            color=(0, 255, 255),
-            thickness=2,
-        )
+        # ── Annotation pass ──────────────────────────────────────────────────
+        annotated = frame.copy()
 
-        cv2.imshow("vision-pipeline", frame)
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+        # Zone fills + borders
+        overlay = annotated.copy()
+        for zone_id, polygon in zone_polygons.items():
+            pts = np.array(polygon, dtype=np.int32)
+            zone_occupied = any(
+                point_in_polygon(
+                    (int((t["box"][0] + t["box"][2]) / 2),
+                     int((t["box"][1] + t["box"][3]) / 2)),
+                    polygon,
+                )
+                for t in draw_tracks
+            )
+            fill_color = (0, 60, 200) if zone_occupied else (200, 200, 0)
+            cv2.fillPoly(overlay, [pts], fill_color)
+        cv2.addWeighted(overlay, 0.25, annotated, 0.75, 0, annotated)
+
+        for zone_id, polygon in zone_polygons.items():
+            pts = np.array(polygon, dtype=np.int32)
+            zone_occupied = any(
+                point_in_polygon(
+                    (int((t["box"][0] + t["box"][2]) / 2),
+                     int((t["box"][1] + t["box"][3]) / 2)),
+                    polygon,
+                )
+                for t in draw_tracks
+            )
+            border_color = (0, 80, 255) if zone_occupied else (0, 230, 230)
+            cv2.polylines(annotated, [pts], isClosed=True, color=border_color, thickness=2)
+            # Zone label in top-left corner of bounding rect
+            x, y, w, h = cv2.boundingRect(pts)
+            label = f"ZONE:{zone_id}"
+            cv2.rectangle(annotated, (x, y - 18), (x + len(label) * 8 + 4, y), border_color, -1)
+            cv2.putText(annotated, label, (x + 2, y - 4),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1, cv2.LINE_AA)
+
+        # Bounding boxes + labels
+        for t in draw_tracks:
+            x1, y1, x2, y2 = t["box"]
+            if not t["trusted"]:
+                color = (120, 120, 120)   # grey — not yet trusted
+            elif t["in_zone"]:
+                color = (0, 60, 255)      # red — inside zone
+            else:
+                color = (0, 210, 0)       # green — tracked, outside zone
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+            dwell_str = f" {t['dwell']}s" if t["in_zone"] and t["dwell"] > 0 else ""
+            label = f"#{t['track_id']}{dwell_str}"
+            lw = len(label) * 9
+            cv2.rectangle(annotated, (x1, y1 - 20), (x1 + lw, y1), color, -1)
+            cv2.putText(annotated, label, (x1 + 2, y1 - 5),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+        # Write annotated frame to shared stream file for the dashboard
+        stream_path = STREAMS_DIR / f"{cfg.camera_id}_latest.jpg"
+        cv2.imwrite(str(stream_path), annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+        if not args.headless:
+            cv2.imshow("vision-pipeline", annotated)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
 
     cap.release()
-    cv2.destroyAllWindows()
+    if not args.headless:
+        cv2.destroyAllWindows()
     end_ts = time.time()
     duration_s = max(end_ts - metrics.start_ts, 1e-6)
     summary = {

@@ -51,17 +51,6 @@ Backend endpoints:
 - `POST /alerts`
 - `DELETE /alerts`
 
-### 3) Run mock vision pipeline (no camera/model needed)
-
-In another terminal:
-
-```bash
-cd vision
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cd src
-python3 mock_pipeline.py
 ```
 
 ### 3b) Run real vision pipeline with configurable runtime

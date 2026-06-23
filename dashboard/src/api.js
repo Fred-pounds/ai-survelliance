@@ -65,6 +65,12 @@ export async function fetchIncidents() {
   return Array.isArray(body.incidents) ? body.incidents : []
 }
 
+export async function fetchAlertIncidentMap() {
+  const response = await fetch(`${API_BASE_URL}/incidents/alert-map`)
+  const body = await parseJson(response)
+  return typeof body.map === 'object' && body.map !== null ? body.map : {}
+}
+
 export async function updateIncident(incidentId, payload) {
   const response = await fetch(`${API_BASE_URL}/incidents/${incidentId}`, {
     method: 'PATCH',
@@ -174,6 +180,126 @@ export async function upsertRule(zoneId, eventType, payload) {
     }
   )
   return parseJson(response)
+}
+
+export async function fetchSources() {
+  const response = await fetch(`${API_BASE_URL}/sources`)
+  const body = await parseJson(response)
+  return Array.isArray(body.sources) ? body.sources : []
+}
+
+export async function upsertSource(payload) {
+  const response = await fetch(`${API_BASE_URL}/sources`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  return parseJson(response)
+}
+
+export async function deleteSource(sourceId) {
+  const response = await fetch(`${API_BASE_URL}/sources/${encodeURIComponent(sourceId)}`, {
+    method: 'DELETE',
+  })
+  return parseJson(response)
+}
+
+export async function startSource(sourceId) {
+  const response = await fetch(`${API_BASE_URL}/sources/${encodeURIComponent(sourceId)}/start`, {
+    method: 'POST',
+  })
+  return parseJson(response)
+}
+
+export async function stopSource(sourceId) {
+  const response = await fetch(`${API_BASE_URL}/sources/${encodeURIComponent(sourceId)}/stop`, {
+    method: 'POST',
+  })
+  return parseJson(response)
+}
+
+export async function uploadVideo(file) {
+  const formData = new FormData()
+  formData.append('file', file)
+  const response = await fetch(`${API_BASE_URL}/upload`, {
+    method: 'POST',
+    body: formData,
+  })
+  return parseJson(response)
+}
+
+export async function deleteZone(zoneId) {
+  const response = await fetch(`${API_BASE_URL}/zones/${encodeURIComponent(zoneId)}`, {
+    method: 'DELETE',
+  })
+  return parseJson(response)
+}
+
+export async function deleteAlert(alertId) {
+  const response = await fetch(`${API_BASE_URL}/alerts/${encodeURIComponent(alertId)}`, {
+    method: 'DELETE',
+  })
+  return parseJson(response)
+}
+
+export function getSourceStreamUrl(sourceId) {
+  return `${API_BASE_URL}/sources/${encodeURIComponent(sourceId)}/stream`
+}
+
+export function getSourceSnapshotUrl(sourceId) {
+  return `${API_BASE_URL}/sources/${encodeURIComponent(sourceId)}/snapshot`
+}
+
+export function getSnapshotUrl(snapshotPath) {
+  if (!snapshotPath) return null
+  if (snapshotPath.startsWith('http')) return snapshotPath
+  return `${API_BASE_URL}${snapshotPath}`
+}
+
+export async function fetchPersons() {
+  const response = await fetch(`${API_BASE_URL}/persons`)
+  const body = await parseJson(response)
+  return Array.isArray(body.persons) ? body.persons : []
+}
+
+export async function enrollPerson(name, imageFile) {
+  const formData = new FormData()
+  formData.append('name', name)
+  formData.append('file', imageFile)
+  const response = await fetch(`${API_BASE_URL}/persons`, {
+    method: 'POST',
+    body: formData,
+  })
+  return parseJson(response)
+}
+
+export async function deletePerson(personId) {
+  const response = await fetch(`${API_BASE_URL}/persons/${encodeURIComponent(personId)}`, {
+    method: 'DELETE',
+  })
+  return parseJson(response)
+}
+
+export async function grantZoneAccess(personId, zoneId) {
+  const response = await fetch(
+    `${API_BASE_URL}/persons/${encodeURIComponent(personId)}/zones/${encodeURIComponent(zoneId)}`,
+    { method: 'POST' }
+  )
+  return parseJson(response)
+}
+
+export async function revokeZoneAccess(personId, zoneId) {
+  const response = await fetch(
+    `${API_BASE_URL}/persons/${encodeURIComponent(personId)}/zones/${encodeURIComponent(zoneId)}`,
+    { method: 'DELETE' }
+  )
+  return parseJson(response)
+}
+
+export function getPersonImageUrl(imagePath) {
+  if (!imagePath) return null
+  if (imagePath.startsWith('http')) return imagePath
+  return `${API_BASE_URL}${imagePath}`
 }
 
 export { API_BASE_URL }

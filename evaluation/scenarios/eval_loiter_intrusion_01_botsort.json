@@ -1,0 +1,20 @@
+{
+  "scenario_id": "eval_loiter_intrusion_01_botsort",
+  "description": "Single subject continuously present in window-area zone for a 9s clip; expects an immediate intrusion alert and a loitering alert once dwell time crosses the 5s threshold. Tracker: BotSort.",
+  "video_source": "data/raw/eval_loiter_intrusion_01.mp4",
+  "ground_truth_file": "data/annotations/eval_loiter_intrusion_01_alerts_gt.csv",
+  "model": "yolov8n.pt",
+  "tracker": "botsort.yaml",
+  "thresholds": "conf=0.25,iou=0.45,loiter=5s,cooldown=10s,entry_debounce=1,min_track_age=8",
+  "tags": [
+    "loitering",
+    "intrusion",
+    "single-subject",
+    "botsort"
+  ],
+  "alignment_rules": {
+    "timestamp_tolerance_s": 2.0,
+    "require_zone_match": true,
+    "require_camera_match": true
+  }
+}
